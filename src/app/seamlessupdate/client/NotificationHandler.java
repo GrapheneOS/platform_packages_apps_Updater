@@ -8,6 +8,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.drawable.Icon;
 import android.text.Html;
 import android.text.Spanned;
@@ -39,6 +40,18 @@ public class NotificationHandler {
     private static final int PENDING_REBOOT_ID = 1;
     private static final int PENDING_SETTINGS_ID = 2;
     private static final int PENDING_SECURITY_PREVIEW_SETTINGS_ID = 3;
+
+    // Status mirrored to the settings screen so it can be seen without notifications
+    static final String STATUS_CHECK = "check";
+    static final String STATUS_DOWNLOAD = "download";
+    static final String STATUS_VERIFY = "verify";
+    static final String STATUS_INSTALL = "install";
+    static final String STATUS_UPDATED = "updated";
+    static final String STATUS_REBOOT = "reboot";
+    static final String STATUS_FAILED_CHECK = "failed_check";
+    static final String STATUS_FAILED_DOWNLOAD = "failed_download";
+    static final String STATUS_FAILED_VERIFY = "failed_verify";
+    static final String STATUS_FAILED_INSTALL = "failed_install";
 
     private final Service service;
     private final NotificationManager notificationManager;
@@ -104,8 +117,44 @@ public class NotificationHandler {
         return builder.build();
     }
 
+    static boolean isInProgressStatus(final String status) {
+        return STATUS_CHECK.equals(status) || STATUS_DOWNLOAD.equals(status)
+                || STATUS_VERIFY.equals(status) || STATUS_INSTALL.equals(status);
+    }
+
+    // A new process can't have an update in progress, so clear an in-progress status left
+    // behind by a process that was killed during an update
+    static void clearInProgressStatus(final Context context) {
+        final SharedPreferences preferences = Settings.getPreferences(context);
+        if (isInProgressStatus(preferences.getString(Settings.KEY_UPDATE_STATUS, null))) {
+            preferences.edit()
+                    .remove(Settings.KEY_UPDATE_STATUS)
+                    .remove(Settings.KEY_UPDATE_STATUS_DETAIL)
+                    .remove(Settings.KEY_UPDATE_STATUS_TIME)
+                    .apply();
+        }
+    }
+
+    private void setStatus(final String status, final String detail) {
+        Settings.getPreferences(service).edit()
+                .putString(Settings.KEY_UPDATE_STATUS, status)
+                .putString(Settings.KEY_UPDATE_STATUS_DETAIL, detail)
+                .putLong(Settings.KEY_UPDATE_STATUS_TIME, System.currentTimeMillis())
+                .apply();
+    }
+
+    // Progress notifications are updated many times per phase, so only write the status to
+    // disk when the phase changes
+    private void setPhase(final Phase newPhase, final String status) {
+        if (phase != newPhase) {
+            phase = newPhase;
+            setStatus(status, null);
+        }
+    }
+
     void start() {
         phase = Phase.CHECK;
+        setStatus(STATUS_CHECK, null);
 
         // Avoid cancelling persistent security settings preview notification
         for (int id = 1; id <= MAX_NOTIFICATION_ID_FOR_SERVICE; id++) {
@@ -133,6 +182,7 @@ public class NotificationHandler {
             channelText = channel;
         }
 
+        setStatus(STATUS_UPDATED, channelText);
         notificationManager.notify(NOTIFICATION_ID_UPDATED, new Notification.Builder(service, NOTIFICATION_CHANNEL_ID_UPDATED)
                 .setContentIntent(getPendingSettingsIntent())
                 .setContentTitle(service.getString(R.string.notification_updated_title))
@@ -143,19 +193,19 @@ public class NotificationHandler {
     }
 
     void showDownloadNotification(long progress, long max) {
-        phase = Phase.DOWNLOAD;
+        setPhase(Phase.DOWNLOAD, STATUS_DOWNLOAD);
         notificationManager.notify(NOTIFICATION_ID_PROGRESS,
                 buildProgressNotification(R.string.notification_download_title, progress, max));
     }
 
     void showVerifyNotification(int progress) {
-        phase = Phase.VERIFY;
+        setPhase(Phase.VERIFY, STATUS_VERIFY);
         notificationManager.notify(NOTIFICATION_ID_PROGRESS,
                 buildProgressNotification(R.string.notification_verify_title, progress, 100));
     }
 
     void showInstallNotification(int progress) {
-        phase = Phase.INSTALL;
+        setPhase(Phase.INSTALL, STATUS_INSTALL);
         notificationManager.notify(NOTIFICATION_ID_PROGRESS,
                 buildProgressNotification(R.string.notification_install_title, progress, 100));
     }
@@ -183,6 +233,7 @@ public class NotificationHandler {
                 service.getString(R.string.notification_reboot_action),
                 reboot).build();
 
+        setStatus(STATUS_REBOOT, null);
         notificationManager.notify(NOTIFICATION_ID_REBOOT, new Notification.Builder(service, NOTIFICATION_CHANNEL_ID_REBOOT)
                 .addAction(rebootAction)
                 .setContentIntent(getPendingSettingsIntent())
@@ -198,27 +249,34 @@ public class NotificationHandler {
     void showFailureNotification(String exceptionMessage) {
         final int titleResId;
         final int contentResId;
+        final String status;
 
         switch (phase) {
             case CHECK:
                 titleResId = R.string.notification_failed_check_title;
                 contentResId = R.string.notification_failed_check_text;
+                status = STATUS_FAILED_CHECK;
                 break;
 
             case DOWNLOAD:
                 titleResId = R.string.notification_failed_download_title;
                 contentResId = R.string.notification_failed_download_text;
+                status = STATUS_FAILED_DOWNLOAD;
                 break;
 
             case VERIFY:
                 titleResId = R.string.notification_failed_verify_title;
                 contentResId = R.string.notification_failed_verify_text;
+                status = STATUS_FAILED_VERIFY;
                 break;
 
             default:
                 titleResId = R.string.notification_failed_install_title;
                 contentResId = R.string.notification_failed_install_text;
+                status = STATUS_FAILED_INSTALL;
         }
+
+        setStatus(status, exceptionMessage);
 
         String text = service.getString(contentResId) + "<br><br><tt>" + exceptionMessage + "</tt>";
         Spanned styledText = Html.fromHtml(text, Html.FROM_HTML_MODE_LEGACY);

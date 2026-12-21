@@ -8,6 +8,7 @@ import android.net.ConnectivityManager;
 import android.net.NetworkCapabilities;
 import android.os.Bundle;
 import android.os.UserManager;
+import android.text.format.DateUtils;
 import android.util.Log;
 import android.view.MenuItem;
 import android.app.job.JobInfo;
@@ -34,6 +35,9 @@ public class Settings extends CollapsingToolbarBaseActivity {
     private static final String KEY_IDLE_REBOOT = "idle_reboot";
     private static final String KEY_CHECK_FOR_UPDATES = "check_for_updates";
     static final String KEY_WAITING_FOR_REBOOT = "waiting_for_reboot";
+    static final String KEY_UPDATE_STATUS = "update_status";
+    static final String KEY_UPDATE_STATUS_DETAIL = "update_status_detail";
+    static final String KEY_UPDATE_STATUS_TIME = "update_status_time";
 
     static SharedPreferences getPreferences(final Context context) {
         final Context deviceContext = context.createDeviceProtectedStorageContext();
@@ -182,6 +186,71 @@ public class Settings extends CollapsingToolbarBaseActivity {
             });
         }
 
+        private void updateCheckForUpdatesPreference() {
+            final CheckForUpdatesPreference checkForUpdates =
+                    requirePreference(KEY_CHECK_FOR_UPDATES);
+            final SharedPreferences preferences = getPreferences(requireContext());
+            final String status = preferences.getString(KEY_UPDATE_STATUS, "");
+            final String detail = preferences.getString(KEY_UPDATE_STATUS_DETAIL, null);
+            final long time = preferences.getLong(KEY_UPDATE_STATUS_TIME, 0);
+            final boolean inProgress = NotificationHandler.isInProgressStatus(status);
+
+            String summary;
+            switch (status) {
+                case NotificationHandler.STATUS_CHECK:
+                    summary = getString(R.string.notification_check_title);
+                    break;
+                case NotificationHandler.STATUS_DOWNLOAD:
+                    summary = getString(R.string.notification_download_title);
+                    break;
+                case NotificationHandler.STATUS_VERIFY:
+                    summary = getString(R.string.notification_verify_title);
+                    break;
+                case NotificationHandler.STATUS_INSTALL:
+                    summary = getString(R.string.notification_install_title);
+                    break;
+                case NotificationHandler.STATUS_UPDATED:
+                    summary = getString(R.string.notification_updated_title) + "\n"
+                            + getString(R.string.notification_updated_text, detail);
+                    break;
+                case NotificationHandler.STATUS_REBOOT:
+                    summary = getString(R.string.notification_reboot_title) + "\n"
+                            + getString(R.string.notification_reboot_text);
+                    break;
+                case NotificationHandler.STATUS_FAILED_CHECK:
+                    summary = withDetail(R.string.notification_failed_check_title, detail);
+                    break;
+                case NotificationHandler.STATUS_FAILED_DOWNLOAD:
+                    summary = withDetail(R.string.notification_failed_download_title, detail);
+                    break;
+                case NotificationHandler.STATUS_FAILED_VERIFY:
+                    summary = withDetail(R.string.notification_failed_verify_title, detail);
+                    break;
+                case NotificationHandler.STATUS_FAILED_INSTALL:
+                    summary = withDetail(R.string.notification_failed_install_title, detail);
+                    break;
+                default:
+                    summary = getString(R.string.check_for_updates_summary);
+            }
+
+            // Show when a finished result happened first, so an old result isn't mistaken for
+            // a current one
+            if (!inProgress && !status.isEmpty() && time != 0) {
+                final CharSequence relativeTime = DateUtils.getRelativeTimeSpanString(time,
+                        System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS);
+                summary = getString(R.string.check_for_updates_last_checked, relativeTime)
+                        + "\n" + summary;
+            }
+
+            checkForUpdates.setSummary(summary);
+            checkForUpdates.setInProgress(inProgress);
+        }
+
+        private String withDetail(final int titleResId, final String detail) {
+            final String title = getString(titleResId);
+            return detail == null ? title : title + "\n" + detail;
+        }
+
         private TwoStatePreference updateAndReturnSecurityPreviewPreference() {
             final TwoStatePreference useSecurityPreviewChannel =
                     requirePreference(KEY_USE_SECURITY_PREVIEW_CHANNEL);
@@ -205,6 +274,9 @@ public class Settings extends CollapsingToolbarBaseActivity {
                         IdleReboot.cancel(requireContext());
                     }
                     break;
+                case KEY_UPDATE_STATUS:
+                    updateCheckForUpdatesPreference();
+                    break;
             }
         }
 
@@ -217,6 +289,7 @@ public class Settings extends CollapsingToolbarBaseActivity {
             // User can open updater settings and then open security preview settings from the
             // notification.
             updateAndReturnSecurityPreviewPreference();
+            updateCheckForUpdatesPreference();
         }
 
         @Override
