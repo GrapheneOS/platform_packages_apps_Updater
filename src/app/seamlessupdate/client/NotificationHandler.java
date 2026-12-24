@@ -12,6 +12,9 @@ import android.graphics.drawable.Icon;
 import android.text.Html;
 import android.text.Spanned;
 
+import androidx.lifecycle.LiveData;
+import androidx.lifecycle.MutableLiveData;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -40,14 +43,42 @@ public class NotificationHandler {
     private static final int PENDING_SETTINGS_ID = 2;
     private static final int PENDING_SECURITY_PREVIEW_SETTINGS_ID = 3;
 
+    static final class UpdateStatus {
+        enum State { IN_PROGRESS, UP_TO_DATE, FAILED }
+
+        final State state;
+        // A progress or error title, or the up-to-date message formatted with the release channel.
+        final int textResId;
+        // The release channel on success or an optional error message on failure.
+        final String detail;
+        final long finishedAt;
+
+        UpdateStatus(State state, int textResId, String detail) {
+            this.state = state;
+            this.textResId = textResId;
+            this.detail = detail;
+            finishedAt = state == State.IN_PROGRESS ? 0 : System.currentTimeMillis();
+        }
+    }
+
+    // Initialize with null so Settings checks for a pending reboot after a process restart.
+    private static final MutableLiveData<UpdateStatus> updateStatus =
+            new MutableLiveData<>(null);
+
     private final Service service;
     private final NotificationManager notificationManager;
 
     private Phase phase;
+    private int progressTitleResId;
+    private UpdateStatus result;
 
     NotificationHandler(Service service) {
         this.service = service;
         notificationManager = service.getSystemService(NotificationManager.class);
+    }
+
+    static LiveData<UpdateStatus> getUpdateStatus() {
+        return updateStatus;
     }
 
     static void createNotificationChannels(Context context) {
@@ -85,7 +116,16 @@ public class NotificationHandler {
         notificationManager.createNotificationChannels(channels);
     }
 
-    private Notification buildProgressNotification(int resId, long progress, long max) {
+    private void publishProgress(int titleResId) {
+        if (progressTitleResId != titleResId) {
+            progressTitleResId = titleResId;
+            updateStatus.postValue(new UpdateStatus(UpdateStatus.State.IN_PROGRESS,
+                    titleResId, null));
+        }
+    }
+
+    private void showProgressNotification(int resId, long progress, long max) {
+        publishProgress(resId);
         Notification.Builder builder = new Notification.Builder(service, NOTIFICATION_CHANNEL_ID_PROGRESS)
                 .setContentIntent(getPendingSettingsIntent())
                 .setContentTitle(service.getString(resId))
@@ -101,11 +141,13 @@ public class NotificationHandler {
             int progressScaled = (int) (fraction * (double) maxScaled);
             builder.setProgress(maxScaled, progressScaled, false);
         }
-        return builder.build();
+        notificationManager.notify(NOTIFICATION_ID_PROGRESS, builder.build());
     }
 
     void start() {
         phase = Phase.CHECK;
+        result = null;
+        publishProgress(R.string.notification_check_title);
 
         // Avoid cancelling persistent security settings preview notification
         for (int id = 1; id <= MAX_NOTIFICATION_ID_FOR_SERVICE; id++) {
@@ -121,18 +163,22 @@ public class NotificationHandler {
                 .setSmallIcon(R.drawable.system_update_fill0_wght400_grad0_opsz48).build());
     }
 
-    void showUpdatedNotification(final String channel) {
-        final String channelText;
+    static String getChannelName(Context context, String channel) {
         if ("stable".equals(channel)) {
-            channelText = service.getString(R.string.channel_stable);
+            return context.getString(R.string.channel_stable);
         } else if ("beta".equals(channel)) {
-            channelText = service.getString(R.string.channel_beta);
+            return context.getString(R.string.channel_beta);
         } else if ("alpha".equals(channel)) {
-            channelText = service.getString(R.string.channel_alpha);
+            return context.getString(R.string.channel_alpha);
         } else {
-            channelText = channel;
+            return channel;
         }
+    }
 
+    void showUpdatedNotification(final String channel) {
+        result = new UpdateStatus(UpdateStatus.State.UP_TO_DATE,
+                R.string.notification_updated_text, channel);
+        final String channelText = getChannelName(service, channel);
         notificationManager.notify(NOTIFICATION_ID_UPDATED, new Notification.Builder(service, NOTIFICATION_CHANNEL_ID_UPDATED)
                 .setContentIntent(getPendingSettingsIntent())
                 .setContentTitle(service.getString(R.string.notification_updated_title))
@@ -144,34 +190,33 @@ public class NotificationHandler {
 
     void showDownloadNotification(long progress, long max) {
         phase = Phase.DOWNLOAD;
-        notificationManager.notify(NOTIFICATION_ID_PROGRESS,
-                buildProgressNotification(R.string.notification_download_title, progress, max));
+        showProgressNotification(R.string.notification_download_title, progress, max);
     }
 
     void showVerifyNotification(int progress) {
         phase = Phase.VERIFY;
-        notificationManager.notify(NOTIFICATION_ID_PROGRESS,
-                buildProgressNotification(R.string.notification_verify_title, progress, 100));
+        showProgressNotification(R.string.notification_verify_title, progress, 100);
     }
 
     void showInstallNotification(int progress) {
         phase = Phase.INSTALL;
-        notificationManager.notify(NOTIFICATION_ID_PROGRESS,
-                buildProgressNotification(R.string.notification_install_title, progress, 100));
+        showProgressNotification(R.string.notification_install_title, progress, 100);
     }
 
     void showValidateNotification(int progress) {
-        notificationManager.notify(NOTIFICATION_ID_PROGRESS,
-                buildProgressNotification(R.string.notification_validate_title, progress, 100));
+        showProgressNotification(R.string.notification_validate_title, progress, 100);
     }
 
     void showFinalizeNotification(int progress) {
-        notificationManager.notify(NOTIFICATION_ID_PROGRESS,
-                buildProgressNotification(R.string.notification_finalize_title, progress, 100));
+        showProgressNotification(R.string.notification_finalize_title, progress, 100);
     }
 
     void cancelProgressNotification() {
         service.stopForeground(true);
+        if (progressTitleResId != 0) {
+            progressTitleResId = 0;
+            updateStatus.postValue(result);
+        }
     }
 
     void showRebootNotification() {
@@ -220,6 +265,7 @@ public class NotificationHandler {
                 contentResId = R.string.notification_failed_install_text;
         }
 
+        result = new UpdateStatus(UpdateStatus.State.FAILED, titleResId, exceptionMessage);
         String text = service.getString(contentResId) + "<br><br><tt>" + exceptionMessage + "</tt>";
         Spanned styledText = Html.fromHtml(text, Html.FROM_HTML_MODE_LEGACY);
 

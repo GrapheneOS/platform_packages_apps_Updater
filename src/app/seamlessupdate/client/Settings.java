@@ -126,7 +126,13 @@ public class Settings extends CollapsingToolbarBaseActivity {
             getPreferenceManager().setStorageDeviceProtected();
             setPreferencesFromResource(R.xml.settings, rootKey);
 
-            requirePreference(KEY_CHECK_FOR_UPDATES).setOnPreferenceClickListener(pref -> {
+            final CheckForUpdatesPreference checkForUpdates =
+                    requirePreference(KEY_CHECK_FOR_UPDATES);
+            NotificationHandler.getUpdateStatus().observe(this, status ->
+                    checkForUpdates.setStatus(status, getPreferences(requireContext())
+                            .getBoolean(KEY_WAITING_FOR_REBOOT, false)));
+
+            checkForUpdates.setOnPreferenceClickListener(pref -> {
                 final Context context = requireContext();
                 if (!getPreferences(context).getBoolean(KEY_WAITING_FOR_REBOOT, false)) {
                     final ConnectivityManager connectivityManager = context.getSystemService(ConnectivityManager.class);
