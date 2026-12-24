@@ -4,6 +4,7 @@ android_app {
     resource_dirs: ["res"],
     static_libs: [
         "androidx.appcompat_appcompat",
+        "androidx.lifecycle_lifecycle-livedata-core",
         "androidx.preference_preference",
         "SettingsLibCategory",
         "SettingsLibCollapsingToolbarBaseActivity",

@@ -7,6 +7,5 @@ public class UpdaterApplication extends Application {
     public void onCreate() {
         super.onCreate();
         NotificationHandler.createNotificationChannels(this);
-        NotificationHandler.clearInProgressStatus(this);
     }
 }
